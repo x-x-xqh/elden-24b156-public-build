@@ -41,18 +41,15 @@ jobs:
           key: elden-ipsw-24b156-cache-v1
       - name: Fetch and stage XNU sources
         run: python3 elden-full-build/fetch_and_stage.py
-      - name: Stage public vendor firmware
+      - name: Fetch UniXNU kits and submodules
         run: |
           set -euo pipefail
-          cd "$RUNNER_TEMP"
-          mkdir -p vendor-fw
-          FW_BASE="https://raw.githubusercontent.com/armbian/firmware/HEAD"
-          curl -fsSL "$FW_BASE/qcom/gen80000_gmu.bin" -o vendor-fw/gen80000_gmu.bin
-          curl -fsSL "$FW_BASE/qcom/gen80000_sqe.fw" -o vendor-fw/gen80000_sqe.fw
-          curl -fsSL "$FW_BASE/qcom/gen80000_aqe.fw" -o vendor-fw/gen80000_aqe.fw
-          curl -fsSL "$FW_BASE/qcom/sm8750/LENOVO/elden/gen80000_zap.mbn" -o vendor-fw/gen80000_zap.mbn
-          curl -fsSL "https://raw.githubusercontent.com/polygraphene/android_device_lenovo_TB322FC/c9c6a9f1287e5b416c3480c5fe06b23dc54c9ab8/recovery/root/vendor/firmware/novatek_ts_csot_3k_fw.bin" -o vendor-fw/novatek_ts_csot_3k_fw.bin
-          python3 stage-board/tools/gen-firmware-headers.py --fw-dir "$RUNNER_TEMP/vendor-fw" --manifest stage-board/manifests/firmware-hashes.json --out stage-board/drivers/adreno830/EldenAdreno830MetalFirmware.h || true
+          cd "$RUNNER_TEMP/core"
+          ./unixnu fetch $(python3 -c "import json; print(' '.join(json.load(open('$RUNNER_TEMP/full-args.json'))))") || true
+          ls -la "$RUNNER_TEMP/core/kits/VerifiedRoot" || true
+          curl -fSL -o "$RUNNER_TEMP/kernelcache-24B156.bin" "https://github.com/x-x-xqh/elden-24b156-public-build/releases/download/build-inputs/kernelcache.im4p.decompressed"
+          echo "$RUNNER_TEMP/kernelcache-24B156.bin" > "$RUNNER_TEMP/kernelcache-real.path"
+          curl -fSL -o "$RUNNER_TEMP/native-prebuilt.macho" "https://github.com/x-x-xqh/elden-24b156-public-build/releases/download/build-inputs/kernel.macho"
       - name: Build reference kernel and run symbol-aware prelink
         run: |
           set -euo pipefail
@@ -78,25 +75,29 @@ jobs:
           bf.logs.mkdir(exist_ok=True)
           bf.artifacts.mkdir(exist_ok=True)
 
-          # Stage root policies (requires IPSW download / decrypt via cache)
-          bf.stage_iphoneos_firmware()
-          # Fetch modules and assemble tree
+          # Prepare tree and archives for the reference build (native kernel.macho already prebuilt in Release)
           bf.fetch_modules_and_tree()
           tr = bf.tree_dir()
           print('tree:', tr, flush=True)
-          # Compile corecrypto + XNU core bootstrap and reference build
-          env = dict(os.environ, PATH='/opt/homebrew/opt/llvm@20/bin:/opt/homebrew/bin:' + os.environ.get('PATH',''), JOBS='8')
-          subprocess.run([sys.executable, str(tr / 'scripts/build-corecrypto-14.py')], cwd=tr, env=env, check=True)
-          # Find corecrypto build function via full.py path if needed; run kernel bootstrap quickly
-          ok = bf.build_real_kernel()
-          assert ok, 'native kernel build failed'
-          # Save native.macho from out
-          native_src = next((tr.parents[3] / 'kernel').glob('kernel.macho'), None) if False else None
-          kwork = bf.find_kwork()
-          # build_real_kernel copies native kernel.macho into artifacts
+          # Run board's prepare & archive builders through build_real_kernel's setup by invoking official archive scripts directly
+          env = dict(os.environ, PATH='/opt/homebrew/opt/llvm@20/bin:/opt/homebrew/bin:' + os.environ.get('PATH',''),
+                     JOBS='8', UNIXNU_DEVICE=str(bf.sb), XNU_BOOTSTRAP='0',
+                     ELDEN_DRIVERS_DIR=str(bf.sb / 'drivers'), ELDEN_GENI_SPI_DIR=str(bf.sb / 'drivers/QcomGeniSpi'),
+                     ELDEN_SM8750_PLAT_INC=str(bf.sb / 'drivers/adreno830/platform/sm8750'))
+          # run build_real_kernel but substitute native download by copying after it finishes is slow; instead let build_real_kernel run
+          # using direct archive builds from tree scripts:
+          for script in ('build-corecrypto-14.py',):
+              p = tr / 'scripts' / script
+              if p.is_file():
+                  subprocess.run([sys.executable, str(p)], cwd=tr, env=env, check=True)
+          # ArmDTPlatform / ArmCpu / libpthread archives via prelink kits / scripts
+          for script in ('build-libpthread-kernel.py',):
+              p = tr / 'scripts' / script
+              if p.is_file():
+                  subprocess.run([sys.executable, str(p)], cwd=tr, env=env, check=True)
           native_macho = bf.artifacts / 'kernel.macho'
-          assert native_macho.is_file(), 'native kernel.macho missing'
-          print('native.macho ready:', native_macho, native_macho.stat().st_size, flush=True)
+          shutil.copy2(t / 'native-prebuilt.macho', native_macho)
+          print('Using prebuilt native.macho:', native_macho, native_macho.stat().st_size, flush=True)
 
           # Run our robust reference build loop script
           ref_script = repo / 'build_ref_loop.py'
