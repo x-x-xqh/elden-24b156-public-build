@@ -135,6 +135,7 @@ for fname in ('DXE.inc', 'APRIORI.inc'):
 ep_c = mu / 'Platforms/EldenPhase2Pkg/EldenPayloadDxe.c'
 ep_txt = ep_c.read_text(encoding='utf-8')
 if 'EldenGuaranteedReset60' not in ep_txt:
+    ep_txt = "#include <Library/UefiRuntimeServicesTableLib.h>\n" + ep_txt
     cb = r"""
 STATIC
 EFIAPI
