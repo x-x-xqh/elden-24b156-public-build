@@ -56,6 +56,7 @@ jobs:
           python3 - <<'PY'
           import json, os, pathlib, subprocess, sys, shutil, time
           t = pathlib.Path(os.environ['RUNNER_TEMP'])
+          os.chdir(str(t / 'core'))
           sys.path.insert(0, str(t / 'core/scripts'))
           # reuse build_full helpers for native kernel compile + stage root-policies context
           bf = t / 'build-full-run'
