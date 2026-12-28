@@ -8,12 +8,14 @@ name: Elden UEFI only (DEBUG + 60s auto-reset)
         default: 'DEBUG'
 permissions:
   contents: write
-concurrency:
-  group: elden-uefi-only
-  cancel-in-progress: true
 jobs:
   uefi:
-    runs-on: macos-26
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        runner: [macos-26, macos-latest, xcode-27]
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     env:
       HOMEBREW_NO_AUTO_UPDATE: '1'
@@ -52,6 +54,7 @@ jobs:
       - name: Upload UEFI FD artifact
         uses: actions/upload-artifact@v4
         with:
-          name: silicium-uefi-debug
+          name: silicium-uefi-debug-${{ matrix.runner }}
           path: /tmp/uefi-stage/uefi-out/SILICIUM_UEFI.fd
           retention-days: 7
+
