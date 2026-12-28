@@ -1,0 +1,135 @@
+name: Elden prelink with symbol reference kernel
+'on':
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  prelink:
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        runner: [macos-26, xcode-27]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      HOMEBREW_NO_INSTALL_CLEANUP: '1'
+      GIT_TERMINAL_PROMPT: '0'
+      PYTHONUTF8: '1'
+      UNIXNU_IPSW_JOBS: '32'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install host tools
+        run: |
+          set -euo pipefail
+          XCODE_APP=$(ls -d /Applications/Xcode*.app | sort -V | tail -1)
+          echo "DEVELOPER_DIR=$XCODE_APP/Contents/Developer" >> "$GITHUB_ENV"
+          for pkg in llvm@20 lld@20 mtools dtc unifdef openssl@3 cmake ninja python@3.13; do
+            brew list --formula "$pkg" >/dev/null 2>&1 || brew install "$pkg"
+          done
+          brew list blacktop/tap/ipsw >/dev/null 2>&1 || brew install --formula blacktop/tap/ipsw
+          ln -sfn "$(brew --prefix llvm@20)" /opt/homebrew/opt/llvm
+          echo "PATH=$(brew --prefix llvm@20)/bin:$(brew --prefix lld@20)/bin:/opt/homebrew/bin:$PATH" >> "$GITHUB_ENV"
+      - name: Cache IPSW images and XNU objects
+        uses: actions/cache@v4
+        with:
+          path: |
+            /tmp/ipsw-cache
+          key: elden-ipsw-24b156-cache-v1
+      - name: Fetch and stage XNU sources
+        run: python3 elden-full-build/fetch_and_stage.py
+      - name: Stage public vendor firmware
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          mkdir -p vendor-fw
+          FW_BASE="https://raw.githubusercontent.com/armbian/firmware/HEAD"
+          curl -fsSL "$FW_BASE/qcom/gen80000_gmu.bin" -o vendor-fw/gen80000_gmu.bin
+          curl -fsSL "$FW_BASE/qcom/gen80000_sqe.fw" -o vendor-fw/gen80000_sqe.fw
+          curl -fsSL "$FW_BASE/qcom/gen80000_aqe.fw" -o vendor-fw/gen80000_aqe.fw
+          curl -fsSL "$FW_BASE/qcom/sm8750/LENOVO/elden/ArtificialPineapple.mbn" -o vendor-fw/ArtificialPineapple.mbn
+          curl -fsSL "https://raw.githubusercontent.com/polygraphene/android_device_lenovo_TB322FC/c9c6a9f1287e5b416c3480c5fe06b23dc54c9ab8/recovery/root/vendor/firmware/novatek_ts_csot_3k_fw.bin" -o vendor-fw/novatek_ts_csot_3k_fw.bin
+          python3 stage-board/tools/gen-firmware-headers.py --fw-dir "$RUNNER_TEMP/vendor-fw" --manifest stage-board/manifests/firmware-hashes.json --out stage-board/drivers/adreno830/EldenAdreno830MetalFirmware.h || true
+      - name: Build reference kernel and run symbol-aware prelink
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, pathlib, subprocess, sys, shutil, time
+          t = pathlib.Path(os.environ['RUNNER_TEMP'])
+          sys.path.insert(0, str(t / 'core/scripts'))
+          # reuse build_full helpers for native kernel compile + stage root-policies context
+          bf = t / 'build-full-run'
+          # copy build_full.py into runner temp so its relative imports work
+          repo = pathlib.Path(os.environ['GITHUB_WORKSPACE']) / 'elden-full-build'
+          for fn in ('build_full.py', 'build_ref_loop.py'):
+              shutil.copy2(repo / fn, t / fn)
+          sys.path.insert(0, str(t))
+          import build_full as bf
+          bf.t = t
+          bf.core = t / 'core'
+          bf.sb = t / 'stage-board'
+          bf.args = json.loads((t / 'full-args.json').read_text())
+          bf.paths = json.loads((t / 'paths.json').read_text())
+          bf.logs = t / 'full-logs'
+          bf.artifacts = t / 'full-artifacts'
+          bf.logs.mkdir(exist_ok=True)
+          bf.artifacts.mkdir(exist_ok=True)
+
+          # Stage root policies (requires IPSW download / decrypt via cache)
+          bf.stage_iphoneos_firmware()
+          # Fetch modules and assemble tree
+          bf.fetch_modules_and_tree()
+          tr = bf.tree_dir()
+          print('tree:', tr, flush=True)
+          # Compile corecrypto + XNU core bootstrap and reference build
+          env = dict(os.environ, PATH='/opt/homebrew/opt/llvm@20/bin:/opt/homebrew/bin:' + os.environ.get('PATH',''), JOBS='8')
+          subprocess.run([sys.executable, str(tr / 'scripts/build-corecrypto-14.py')], cwd=tr, env=env, check=True)
+          # Find corecrypto build function via full.py path if needed; run kernel bootstrap quickly
+          ok = bf.build_real_kernel()
+          assert ok, 'native kernel build failed'
+          # Save native.macho from out
+          native_src = next((tr.parents[3] / 'kernel').glob('kernel.macho'), None) if False else None
+          kwork = bf.find_kwork()
+          # build_real_kernel copies native kernel.macho into artifacts
+          native_macho = bf.artifacts / 'kernel.macho'
+          assert native_macho.is_file(), 'native kernel.macho missing'
+          print('native.macho ready:', native_macho, native_macho.stat().st_size, flush=True)
+
+          # Run our robust reference build loop script
+          ref_script = repo / 'build_ref_loop.py'
+          subprocess.run([sys.executable, str(ref_script), '--tree', str(tr)], cwd=tr, env=dict(env, JOBS='8'), check=True)
+          ref_kernel = tr / 'build/xnu/fileset-reference/mach.release.bcm2837.unstripped.noctf'
+          print('reference kernel ready:', ref_kernel, ref_kernel.stat().st_size, flush=True)
+
+          # Find kernelcache real path from context file
+          kc_path = (t / 'kernelcache-real.path').read_text().strip()
+          # Prelink work dir: create folder containing native.macho symlink/copy
+          pw = t / 'prelink-work'
+          pw.mkdir(exist_ok=True)
+          shutil.copy2(native_macho, pw / 'native.macho')
+          roots = json.loads((repo / 'prelink-roots.json').read_text())
+          out_k = bf.artifacts / 'kernel.macho'
+          # keep native.macho backup in artifacts too
+          shutil.copy2(native_macho, bf.artifacts / 'native.macho')
+          env_pre = dict(env,
+              ELDEN_WORK_ROOT=str(t), ELDEN_PRELINK_DIR=str(tr / 'kits/XnuPrelink'),
+              ELDEN_PRELINK_WORK=str(pw), ELDEN_PRELINK_OUT=str(out_k),
+              ELDEN_KERNELCACHE=kc_path, ELDEN_ROOTS_JSON=json.dumps(roots),
+              ELDEN_REF_KERNEL=str(ref_kernel),
+          )
+          # Use patched XnuPrelink from tree (it may differ from board-source); patch kc_image import fixups via runner
+          subprocess.run([sys.executable, str(repo / 'prelink_runner.py')], cwd=str(tr / 'kits/XnuPrelink'), env=env_pre, check=True)
+          print('PRELINK DONE:', out_k, out_k.stat().st_size, flush=True)
+          PY
+      - name: Upload prelinked kernel artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: prelinked-ref-${{ matrix.runner }}
+          path: |
+            ${{ runner.temp }}/full-artifacts/kernel.macho
+            ${{ runner.temp }}/full-artifacts/kernel.json
+            ${{ runner.temp }}/full-artifacts/kernel.map.json
+          retention-days: 7
