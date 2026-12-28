@@ -1,0 +1,57 @@
+name: Elden UEFI only (DEBUG + 60s auto-reset)
+'on':
+  workflow_dispatch:
+    inputs:
+      build_target:
+        description: 'EDK2 target (DEBUG or RELEASE)'
+        type: string
+        default: 'DEBUG'
+permissions:
+  contents: write
+concurrency:
+  group: elden-uefi-only
+  cancel-in-progress: true
+jobs:
+  uefi:
+    runs-on: macos-26
+    timeout-minutes: 60
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+      HOMEBREW_NO_INSTALL_CLEANUP: '1'
+      GIT_TERMINAL_PROMPT: '0'
+      PYTHONUTF8: '1'
+      UEFI_BUILD_TARGET: ${{ inputs.build_target }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install host tools
+        run: |
+          set -euo pipefail
+          ls -d /Applications/Xcode*.app || true
+          XCODE_APP=$(ls -d /Applications/Xcode*.app | sort -V | tail -1)
+          echo "DEVELOPER_DIR=$XCODE_APP/Contents/Developer" >> "$GITHUB_ENV"
+          brew list --formula llvm@20 >/dev/null 2>&1 || brew install llvm@20
+          for pkg in lld@20 python@3.13; do
+            brew list --formula "$pkg" >/dev/null 2>&1 || brew install "$pkg"
+          done
+          echo "PATH=$(brew --prefix llvm@20)/bin:$(brew --prefix lld@20)/bin:/opt/homebrew/bin:$PATH" >> "$GITHUB_ENV"
+      - name: Stage board sources (minimal)
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import pathlib, subprocess, sys, shutil
+          t = pathlib.Path('/tmp/uefi-stage')
+          t.mkdir(parents=True, exist_ok=True)
+          sb = t / 'stage-board'
+          if sb.exists(): shutil.rmtree(sb)
+          subprocess.run(['git', 'clone', '--depth', '1', 'https://github.com/Thxsry/unixnu-elden.git', str(sb)], check=True)
+          core = t / 'core'
+          # DarwinBoot pin & repo via build_uefi.py
+          sys.path.insert(0, 'elden-full-build')
+          subprocess.run([sys.executable, 'elden-full-build/build_uefi.py', str(t)], check=True, timeout=2700)
+          PY
+      - name: Upload UEFI FD artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: silicium-uefi-debug
+          path: /tmp/uefi-stage/uefi-out/SILICIUM_UEFI.fd
+          retention-days: 7

@@ -96,6 +96,50 @@ run(['git', 'fetch', '-q', '--depth=1', 'origin', '5243c68ec332a227fe3680cd5da6d
 run(['git', 'checkout', '-q', '--detach', 'FETCH_HEAD'], cwd=db_dir)
 apply_if_needed(db_dir, sb / 'uefi/patches/darwinboot/elden-ledger-and-appos.patch')
 
+# 2.5 DEBUG firmware + guaranteed auto-reset timer on EldenPayloadDxe so hangs never brick the session.
+# Patch EldenPayloadDxe.c: arm a 60-second one-shot timer at driver entry that calls ResetSystem (cold).
+# When DarwinBoot later calls ExitBootServices, UEFI timers are destroyed along with boot services.
+ep_c = mu / 'Platforms/EldenPhase2Pkg/EldenPayloadDxe.c'
+ep_txt = ep_c.read_text(encoding='utf-8')
+if 'EldenGuaranteedReset60' not in ep_txt:
+    cb = r"""
+STATIC
+EFIAPI
+VOID
+EldenGuaranteedReset60 (
+  IN EFI_EVENT  Event,
+  IN VOID       *Context
+  )
+{
+  gRT->ResetSystem (EfiResetCold, EFI_SUCCESS, 0, NULL);
+  for (;;) { __asm__ volatile ("wfi"); }
+}
+"""
+    # insert callback before EldenPayloadDxeEntry definition
+    marker = 'EFI_STATUS\nEFIAPI\nEldenPayloadDxeEntry'
+    if marker not in ep_txt:
+        raise RuntimeError('EldenPayloadDxeEntry marker not found')
+    ep_txt = ep_txt.replace(marker, cb + '\n' + marker, 1)
+    # arm timer right after EldenStartIndicator (); in entry
+    arm_anchor = '  EldenStartIndicator ();\n'
+    arm_code = arm_anchor + r"""
+  {
+    EFI_EVENT ResetTimer;
+    if (EFI_ERROR (gBS->CreateEvent (EVT_TIMER | EVT_NOTIFY_SIGNAL, TPL_NOTIFY, EldenGuaranteedReset60, NULL, &ResetTimer))) {
+      ResetTimer = NULL;
+    }
+    if (ResetTimer != NULL) {
+      gBS->SetTimer (ResetTimer, TimerRelative, 60 * 10000000ULL);
+    }
+    DEBUG ((DEBUG_ERROR, "\n*** ELDEN: 60s DXE auto-reset armed ***\n"));
+  }
+"""
+    if arm_anchor not in ep_txt:
+        raise RuntimeError('EldenStartIndicator anchor not found')
+    ep_txt = ep_txt.replace(arm_anchor, arm_code, 1)
+    ep_c.write_text(ep_txt, encoding='utf-8')
+    print('Patched EldenPayloadDxe.c with 60s guaranteed DXE auto-reset')
+
 # 3. Ensure PmicDxeLA.efi (274432 B) is in PatchedBinaries
 fw_extra = t / 'vendor-fw/PmicDxeLA.efi'
 pmic_dst = mu / 'Platforms/PakalaPkg/Device/lenovo-y700g4/PatchedBinaries/PmicDxeLa.efi'
@@ -167,7 +211,7 @@ env['PATH'] = os.pathsep.join([str(edk_llvm), str(bt / 'BinWrappers/PosixLike'),
 crypto_rel = os.path.relpath(crypto_dir, mu)
 cmd = [
     str(bt / 'BinWrappers/PosixLike/build'),
-    '-p', 'PakalaPkg/PakalaNoSb.dsc', '-a', 'AARCH64', '-b', 'RELEASE', '-t', 'CLANGPDB', '-n', '6',
+    '-p', 'PakalaPkg/PakalaNoSb.dsc', '-a', 'AARCH64', '-b', os.environ.get('UEFI_BUILD_TARGET', 'DEBUG'), '-t', 'CLANGPDB', '-n', '6',
     '-D', 'TARGET_DEVICE=lenovo-y700g4', '-D', 'FDT=y700g4.dtb',
     '-D', f'SHARED_CRYPTO_PATH={crypto_rel}',
     '-D', 'ELDEN_PHASE2=1', '-D', 'ELDEN_EMBEDDED_PAYLOAD=1',
@@ -178,7 +222,8 @@ except subprocess.CalledProcessError:
     # Fallback: try CLANGPDB with native xcrun clang via CLANG_BIN?
     raise
 
-fd_src = mu / 'Build/PakalaPkg/RELEASE_CLANGPDB/FV/SM8750_EFI.fd'
+fd_src = mu / 'Build/PakalaPkg' / (os.environ.get('UEFI_BUILD_TARGET', 'DEBUG') + '_CLANGPDB') / 'FV' / 'SM8750_EFI.fd'
 assert fd_src.is_file() and fd_src.stat().st_size == 0x400000, f'FD wrong: {fd_src.exists()}'
 shutil.copy2(fd_src, out / 'SILICIUM_UEFI.fd')
 print('UEFI FD built OK:', out / 'SILICIUM_UEFI.fd', flush=True)
+
