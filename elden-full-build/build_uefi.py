@@ -96,6 +96,39 @@ run(['git', 'fetch', '-q', '--depth=1', 'origin', '5243c68ec332a227fe3680cd5da6d
 run(['git', 'checkout', '-q', '--detach', 'FETCH_HEAD'], cwd=db_dir)
 apply_if_needed(db_dir, sb / 'uefi/patches/darwinboot/elden-ledger-and-appos.patch')
 
+# 2.4 Remove Surface/WoA-only TrustZone SCM modules (absent from stock Lenovo uefi_a/b partitions) and
+# hoist SimpleFbDxe (GOP) to the very front of APRIORI so screen + EldenPayloadDxe indicator work from DXE start.
+dev_inc_dir = mu / 'Platforms/PakalaPkg/Device/lenovo-y700g4'
+drop_names = {'scmdxecompat.inf', 'tzdxela.inf', 'shmbbridgedxela.inf', 'shmbbridgedxe.inf', 'shmb' }
+import re as _re
+for fname in ('DXE.inc', 'APRIORI.inc'):
+    fpath = dev_inc_dir / fname
+    lines = fpath.read_text(encoding='utf-8').splitlines()
+    out_lines = []
+    skipping_block = 0
+    for ln in lines:
+        low = ln.lower()
+        if any(k in low for k in ('scmdxecompat', 'tzdxela', 'shmbridgedxela')) and not ln.lstrip().startswith('#'):
+            # skip this line; if it opens a FILE block, skip until closing brace
+            if '{' in ln:
+                skipping_block += ln.count('{') - ln.count('}')
+            print(f'Removed from {fname}: {ln.strip()}')
+            continue
+        if skipping_block > 0:
+            skipping_block += ln.count('{') - ln.count('}')
+            continue
+        out_lines.append(ln)
+    if fname == 'APRIORI.inc':
+        # move SimpleFbDxe entry to right after Pcd.inf line
+        sfb_lines = [l for l in out_lines if 'simplefb' in l.lower() and not l.lstrip().startswith('#')]
+        out_lines = [l for l in out_lines if not ('simplefb' in l.lower() and not l.lstrip().startswith('#'))]
+        if sfb_lines:
+            for idx, l in enumerate(out_lines):
+                if 'Pcd.inf' in l or 'pcd.inf' in l.lower():
+                    out_lines[idx+1:idx+1] = sfb_lines
+                    print('Hoisted SimpleFbDxe to APRIORI index right after Pcd.inf')
+                    break
+    fpath.write_text('\n'.join(out_lines) + '\n', encoding='utf-8')
 # 2.5 DEBUG firmware + guaranteed auto-reset timer on EldenPayloadDxe so hangs never brick the session.
 # Patch EldenPayloadDxe.c: arm a 60-second one-shot timer at driver entry that calls ResetSystem (cold).
 # When DarwinBoot later calls ExitBootServices, UEFI timers are destroyed along with boot services.
@@ -226,4 +259,5 @@ fd_src = mu / 'Build/PakalaPkg' / (os.environ.get('UEFI_BUILD_TARGET', 'DEBUG') 
 assert fd_src.is_file() and fd_src.stat().st_size == 0x400000, f'FD wrong: {fd_src.exists()}'
 shutil.copy2(fd_src, out / 'SILICIUM_UEFI.fd')
 print('UEFI FD built OK:', out / 'SILICIUM_UEFI.fd', flush=True)
+
 
