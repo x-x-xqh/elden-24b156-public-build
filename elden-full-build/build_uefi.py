@@ -171,6 +171,13 @@ EldenGuaranteedReset60 (
         raise RuntimeError('EldenStartIndicator anchor not found')
     ep_txt = ep_txt.replace(arm_anchor, arm_code, 1)
     ep_c.write_text(ep_txt, encoding='utf-8')
+    # Ensure INF links UefiRuntimeServicesTableLib for gRT->ResetSystem
+    ep_inf = mu / 'Platforms/EldenPhase2Pkg/EldenPayloadDxe.inf'
+    inf_txt = ep_inf.read_text(encoding='utf-8')
+    if 'UefiRuntimeServicesTableLib' not in inf_txt:
+        inf_txt = inf_txt.replace('  UefiBootServicesTableLib\n', '  UefiBootServicesTableLib\n  UefiRuntimeServicesTableLib\n')
+        ep_inf.write_text(inf_txt, encoding='utf-8')
+        print('Added UefiRuntimeServicesTableLib to EldenPayloadDxe.inf')
     print('Patched EldenPayloadDxe.c with 60s guaranteed DXE auto-reset')
 
 # 3. Ensure PmicDxeLA.efi (274432 B) is in PatchedBinaries
@@ -259,5 +266,6 @@ fd_src = mu / 'Build/PakalaPkg' / (os.environ.get('UEFI_BUILD_TARGET', 'DEBUG') 
 assert fd_src.is_file() and fd_src.stat().st_size == 0x400000, f'FD wrong: {fd_src.exists()}'
 shutil.copy2(fd_src, out / 'SILICIUM_UEFI.fd')
 print('UEFI FD built OK:', out / 'SILICIUM_UEFI.fd', flush=True)
+
 
 
