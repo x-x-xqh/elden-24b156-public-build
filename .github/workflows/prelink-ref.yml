@@ -50,7 +50,7 @@ jobs:
           curl -fsSL "$FW_BASE/qcom/gen80000_gmu.bin" -o vendor-fw/gen80000_gmu.bin
           curl -fsSL "$FW_BASE/qcom/gen80000_sqe.fw" -o vendor-fw/gen80000_sqe.fw
           curl -fsSL "$FW_BASE/qcom/gen80000_aqe.fw" -o vendor-fw/gen80000_aqe.fw
-          curl -fsSL "$FW_BASE/qcom/sm8750/LENOVO/elden/ArtificialPineapple.mbn" -o vendor-fw/ArtificialPineapple.mbn
+          curl -fsSL "$FW_BASE/qcom/sm8750/LENOVO/elden/gen80000_zap.mbn" -o vendor-fw/gen80000_zap.mbn
           curl -fsSL "https://raw.githubusercontent.com/polygraphene/android_device_lenovo_TB322FC/c9c6a9f1287e5b416c3480c5fe06b23dc54c9ab8/recovery/root/vendor/firmware/novatek_ts_csot_3k_fw.bin" -o vendor-fw/novatek_ts_csot_3k_fw.bin
           python3 stage-board/tools/gen-firmware-headers.py --fw-dir "$RUNNER_TEMP/vendor-fw" --manifest stage-board/manifests/firmware-hashes.json --out stage-board/drivers/adreno830/EldenAdreno830MetalFirmware.h || true
       - name: Build reference kernel and run symbol-aware prelink
