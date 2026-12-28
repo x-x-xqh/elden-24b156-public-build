@@ -43,10 +43,16 @@ jobs:
           import pathlib, subprocess, sys, shutil
           t = pathlib.Path('/tmp/uefi-stage')
           t.mkdir(parents=True, exist_ok=True)
+          def fetch_pin(dest, repo, rev):
+              if dest.exists(): shutil.rmtree(dest)
+              subprocess.run(['git', 'init', '-q', '-b', 'main', str(dest)], check=True)
+              subprocess.run(['git', '-C', str(dest), 'remote', 'add', 'origin', f'https://github.com/{repo}.git'], check=True)
+              subprocess.run(['git', '-C', str(dest), 'fetch', '-q', '--depth=1', 'origin', rev], check=True)
+              subprocess.run(['git', '-C', str(dest), 'checkout', '-q', '--detach', 'FETCH_HEAD'], check=True)
           sb = t / 'stage-board'
-          if sb.exists(): shutil.rmtree(sb)
-          subprocess.run(['git', 'clone', '--depth', '1', 'https://github.com/Thxsry/unixnu-elden.git', str(sb)], check=True)
+          fetch_pin(sb, 'Thxsry/unixnu-elden', 'dc8756a7057618a7da4c5b40a4dac31a09c6be9b')
           core = t / 'core'
+          fetch_pin(core, 'UniXNU/UniXNU', '563595abedfdfa413ad583b66b6176d82007e633')
           # DarwinBoot pin & repo via build_uefi.py
           sys.path.insert(0, 'elden-full-build')
           subprocess.run([sys.executable, 'elden-full-build/build_uefi.py', str(t)], check=True, timeout=2700)
