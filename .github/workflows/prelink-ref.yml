@@ -7,9 +7,9 @@ jobs:
   prelink:
     strategy:
       fail-fast: false
-      max-parallel: 2
+      max-parallel: 3
       matrix:
-        runner: [macos-26, xcode-27]
+        runner: [macos-26, xcode-27, macos-latest]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     env:
@@ -134,3 +134,4 @@ jobs:
             ${{ runner.temp }}/full-artifacts/kernel.json
             ${{ runner.temp }}/full-artifacts/kernel.map.json
           retention-days: 7
+
