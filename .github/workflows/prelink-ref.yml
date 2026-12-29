@@ -41,6 +41,12 @@ jobs:
           key: elden-ipsw-24b156-cache-v1
       - name: Fetch and stage XNU sources
         run: python3 elden-full-build/fetch_and_stage.py
+      - name: Restore XNU build tree cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/core/out
+            ${{ runner.temp }}/core/.cache
+          key: elden-prelink-xnu-out-v1
       - name: Download prebuilt kernelcache and native kernel
         run: |
           set -euo pipefail
@@ -52,6 +58,7 @@ jobs:
           python3 - <<'PY'
           import json, os, pathlib, subprocess, sys, shutil, time
           t = pathlib.Path(os.environ['RUNNER_TEMP'])
+          env = dict(os.environ, PATH='/opt/homebrew/opt/llvm@20/bin:/opt/homebrew/bin:' + os.environ.get('PATH',''), JOBS='8')
           os.chdir(str(t / 'core'))
           sys.path.insert(0, str(t / 'core/scripts'))
           # reuse build_full helpers for native kernel compile + stage root-policies context
