@@ -86,6 +86,7 @@ jobs:
           assert native_macho.is_file(), 'native kernel.macho missing'
           print('native.macho built:', native_macho, native_macho.stat().st_size, flush=True)
 
+          env = dict(os.environ, PATH='/opt/homebrew/opt/llvm@20/bin:/opt/homebrew/bin:' + os.environ.get('PATH',''), JOBS='8')
           # Run our robust reference build loop script
           ref_script = repo / 'build_ref_loop.py'
           subprocess.run([sys.executable, str(ref_script), '--tree', str(tr)], cwd=tr, env=dict(env, JOBS='8'), check=True)
