@@ -76,29 +76,15 @@ jobs:
           (t / 'kernelcache-real.path').write_text(str(t / 'kernelcache-24B156.bin'))
           bf.run_step('unixnu-defconfig', ['./unixnu', 'defconfig', 'elden-ufs_ipados27_display_defconfig', *bf.args], cwd=bf.core, timeout=600, required=True)
           bf.run_step('unixnu-fetch', ['./unixnu', 'fetch', *bf.args], cwd=bf.core, timeout=1800, required=False)
-          # Prepare tree and archives for the reference build (native kernel.macho already prebuilt in Release)
+          # Prepare tree via official prepare + build_real_kernel (produces .cache/fakeroot, XNU sources, and native kernel.macho)
           bf.fetch_modules_and_tree()
           tr = bf.tree_dir()
           print('tree:', tr, flush=True)
-          # Run board's prepare & archive builders through build_real_kernel's setup by invoking official archive scripts directly
-          env = dict(os.environ, PATH='/opt/homebrew/opt/llvm@20/bin:/opt/homebrew/bin:' + os.environ.get('PATH',''),
-                     JOBS='8', UNIXNU_DEVICE=str(bf.sb), XNU_BOOTSTRAP='0',
-                     ELDEN_DRIVERS_DIR=str(bf.sb / 'drivers'), ELDEN_GENI_SPI_DIR=str(bf.sb / 'drivers/QcomGeniSpi'),
-                     ELDEN_SM8750_PLAT_INC=str(bf.sb / 'drivers/adreno830/platform/sm8750'))
-          # run build_real_kernel but substitute native download by copying after it finishes is slow; instead let build_real_kernel run
-          # using direct archive builds from tree scripts:
-          for script in ('build-corecrypto-14.py',):
-              p = tr / 'scripts' / script
-              if p.is_file():
-                  subprocess.run([sys.executable, str(p)], cwd=tr, env=env, check=True)
-          # ArmDTPlatform / ArmCpu / libpthread archives via prelink kits / scripts
-          for script in ('build-libpthread-kernel.py',):
-              p = tr / 'scripts' / script
-              if p.is_file():
-                  subprocess.run([sys.executable, str(p)], cwd=tr, env=env, check=True)
+          ok = bf.build_real_kernel()
+          assert ok, 'native kernel build failed'
           native_macho = bf.artifacts / 'kernel.macho'
-          shutil.copy2(t / 'native-prebuilt.macho', native_macho)
-          print('Using prebuilt native.macho:', native_macho, native_macho.stat().st_size, flush=True)
+          assert native_macho.is_file(), 'native kernel.macho missing'
+          print('native.macho built:', native_macho, native_macho.stat().st_size, flush=True)
 
           # Run our robust reference build loop script
           ref_script = repo / 'build_ref_loop.py'
