@@ -76,17 +76,18 @@ jobs:
           (t / 'kernelcache-real.path').write_text(str(t / 'kernelcache-24B156.bin'))
           bf.run_step('unixnu-defconfig', ['./unixnu', 'defconfig', 'elden-ufs_ipados27_display_defconfig', *bf.args], cwd=bf.core, timeout=600, required=True)
           bf.run_step('unixnu-fetch', ['./unixnu', 'fetch', *bf.args], cwd=bf.core, timeout=1800, required=False)
-          # Prepare tree via official prepare + build_real_kernel (produces .cache/fakeroot, XNU sources, and native kernel.macho)
+          # Prepare tree via official prepare and archive builders, but use the exact prebuilt 22.2MB native.macho from Release
           bf.fetch_modules_and_tree()
           tr = bf.tree_dir()
           print('tree:', tr, flush=True)
+          # Run build_real_kernel to build archives + fakeroot (it links a native kernel), then replace with Release native.macho
           ok = bf.build_real_kernel()
           assert ok, 'native kernel build failed'
           native_macho = bf.artifacts / 'kernel.macho'
-          assert native_macho.is_file(), 'native kernel.macho missing'
-          print('native.macho built:', native_macho, native_macho.stat().st_size, flush=True)
+          shutil.copy2(t / 'native-prebuilt.macho', native_macho)
+          assert native_macho.stat().st_size == 22247480, native_macho.stat().st_size
+          print('Using exact Release native.macho:', native_macho, native_macho.stat().st_size, flush=True)
 
-          env = dict(os.environ, PATH='/opt/homebrew/opt/llvm@20/bin:/opt/homebrew/bin:' + os.environ.get('PATH',''), JOBS='8')
           # Run our robust reference build loop script
           ref_script = repo / 'build_ref_loop.py'
           subprocess.run([sys.executable, str(ref_script), '--tree', str(tr)], cwd=tr, env=dict(env, JOBS='8'), check=True)
@@ -112,6 +113,9 @@ jobs:
           # Use patched XnuPrelink from tree (it may differ from board-source); patch kc_image import fixups via runner
           subprocess.run([sys.executable, str(repo / 'prelink_runner.py')], cwd=str(tr / 'kits/XnuPrelink'), env=env_pre, check=True)
           print('PRELINK DONE:', out_k, out_k.stat().st_size, flush=True)
+          kj_done = json.loads(out_k.with_suffix('.json').read_text())
+          assert kj_done['inputs']['native_sha256'] == '98b2397e967203f8836f689c181d7c1ef1ea468a6af3ed66b682894008c482a9', kj_done['inputs']
+          print('VERIFIED native_sha256 matches local native.macho', flush=True)
           PY
       - name: Upload prelinked kernel artifacts
         uses: actions/upload-artifact@v4
