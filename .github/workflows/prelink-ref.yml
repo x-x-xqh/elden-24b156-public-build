@@ -41,14 +41,10 @@ jobs:
           key: elden-ipsw-24b156-cache-v1
       - name: Fetch and stage XNU sources
         run: python3 elden-full-build/fetch_and_stage.py
-      - name: Fetch UniXNU kits and submodules
+      - name: Download prebuilt kernelcache and native kernel
         run: |
           set -euo pipefail
-          cd "$RUNNER_TEMP/core"
-          ./unixnu fetch $(python3 -c "import json; print(' '.join(json.load(open('$RUNNER_TEMP/full-args.json'))))") || true
-          ls -la "$RUNNER_TEMP/core/kits/VerifiedRoot" || true
           curl -fSL -o "$RUNNER_TEMP/kernelcache-24B156.bin" "https://github.com/x-x-xqh/elden-24b156-public-build/releases/download/build-inputs/kernelcache.im4p.decompressed"
-          echo "$RUNNER_TEMP/kernelcache-24B156.bin" > "$RUNNER_TEMP/kernelcache-real.path"
           curl -fSL -o "$RUNNER_TEMP/native-prebuilt.macho" "https://github.com/x-x-xqh/elden-24b156-public-build/releases/download/build-inputs/kernel.macho"
       - name: Build reference kernel and run symbol-aware prelink
         run: |
@@ -76,6 +72,10 @@ jobs:
           bf.logs.mkdir(exist_ok=True)
           bf.artifacts.mkdir(exist_ok=True)
 
+          # Run official defconfig first (writes .config in core), then fetch kits & modules
+          (t / 'kernelcache-real.path').write_text(str(t / 'kernelcache-24B156.bin'))
+          bf.run_step('unixnu-defconfig', ['./unixnu', 'defconfig', 'elden-ufs_ipados27_display_defconfig', *bf.args], cwd=bf.core, timeout=600, required=True)
+          bf.run_step('unixnu-fetch', ['./unixnu', 'fetch', *bf.args], cwd=bf.core, timeout=1800, required=False)
           # Prepare tree and archives for the reference build (native kernel.macho already prebuilt in Release)
           bf.fetch_modules_and_tree()
           tr = bf.tree_dir()
