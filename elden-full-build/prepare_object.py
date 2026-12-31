@@ -68,7 +68,31 @@ def main():
     print('C++ source:',Path(record['file']).name,'compiler:',Path(args[0]).name)
     print('Recipe selectors:',[(v,args[i+1]) for i,v in enumerate(args[:-1]) if v in ('-arch','-target','-isysroot','--target')])
     print('Settings:',[v for v in args if v in ('-c','-mkernel','-fapple-kext') or v.startswith(('-miphoneos-version-min=','--target='))])
-    (base/'probe-tree.txt').write_text(str(tree))
+    from compare_24b156 import compare, digest, header, parse, write
+    import sys
+    export=base/'comparison'
+    export.mkdir()
+    log=output.read_text(errors='replace').replace(str(base),'<build>')
+    first=parse(log,result.returncode)
+    write(export,'bootstrap.json',first)
+    print('BOOTSTRAP missing:',first['missing'],'complete:',first['complete_undefined_table'],flush=True)
+    original=base/'board'
+    mit=original/'LICENSES/MIT.txt'
+    if digest(mit)!='3952400b1e99f4298dff3a856f1778cf663d75afdb8740debb3b2bf57d2fbde1':
+        raise ValueError('unexpected board license')
+    shutil.copyfile(mit,export/'MIT.txt')
+    shutil.copyfile(original/'LICENSE',export/'BOARD-LICENSE.txt')
+    obj=export/'NativeAdrenoAccelerator.o'
+    probe=Path(__file__).with_name('probe_accel_24b156.py')
+    subprocess.run([sys.executable,'-I','-B','-u',probe,'--tree',tree,'--board',original/'drivers/adreno830',
+                    '--metal',base/'adreno-metal-src','--compile','--save',obj],check=True,timeout=235)
+    if obj.is_symlink() or not 10000<=obj.stat().st_size<=2000000:
+        raise ValueError('unexpected accelerator file')
+    write(export,'identity.json',dict(run=os.environ['GITHUB_RUN_ID'],git=os.environ['GITHUB_SHA'],
+        object=header(obj),reference_checked=False,firmware_used=False,bootable=False))
+    compare(base,tree,env,export,obj)
+    if not first['complete_undefined_table']:
+        raise ValueError('missing bootstrap table')
 
 
 if __name__=='__main__':

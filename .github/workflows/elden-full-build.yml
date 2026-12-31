@@ -1,4 +1,4 @@
-name: Elden 24B156 - independent accelerator object checks
+name: Elden 24B156 - A830 bootstrap link comparison
 'on':
   workflow_dispatch:
 permissions:
@@ -33,7 +33,7 @@ jobs:
           test "$(xcrun --sdk iphoneos --show-sdk-version)" = 27.2
           xcrun --sdk iphoneos --show-sdk-path
           xcrun --sdk iphoneos --find clang++
-          xcrun --sdk iphoneos --find ld-classic || echo "NOTE: ld-classic is unavailable; this is an object-only check, not a kernel link."
+          xcrun --sdk iphoneos --find ld-classic || echo "NOTE: ld-classic is unavailable; the profile selects the current linker."
           printf '%s\n' 'extern "C" unsigned test_size(void) {return sizeof(void *);}' > "$RUNNER_TEMP/abi.cpp"
           xcrun --sdk iphoneos clang++ -target arm64e-apple-ios27.2 -mkernel -c "$RUNNER_TEMP/abi.cpp" -o "$RUNNER_TEMP/abi.o"
           python3 - <<'PY'
@@ -59,10 +59,23 @@ jobs:
           echo "PATH=$(brew --prefix llvm@20)/bin:$(brew --prefix lld@20)/bin:$(brew --prefix python@3.13)/libexec/bin:/opt/homebrew/bin:/usr/local/bin:$PATH" >> "$GITHUB_ENV"
       - name: Stage pinned public sources
         run: python3 -u elden-full-build/fetch_and_stage.py
-      - name: Assemble XNU tree and generate compile records
-        run: python3 -u elden-full-build/prepare_object.py
-      - name: Run the pinned accelerator translation unit check
-        run: |
-          set -euo pipefail
-          tree=$(cat "$RUNNER_TEMP/probe-tree.txt")
-          python3 -I -B -u elden-full-build/probe_accel_24b156.py --tree "$tree" --board "$RUNNER_TEMP/board/drivers/adreno830" --metal "$RUNNER_TEMP/adreno-metal-src" --compile
+      - name: Collect XNU link tables and compare 52, 61 and 62 members
+        run: python3 -B -u elden-full-build/prepare_object.py
+      - name: Keep public-source accelerator and comparison for one day
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: elden-24b156-xcode272-ld
+          retention-days: 1
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/comparison/MIT.txt
+            ${{ runner.temp }}/comparison/BOARD-LICENSE.txt
+            ${{ runner.temp }}/comparison/NativeAdrenoAccelerator.o
+            ${{ runner.temp }}/comparison/identity.json
+            ${{ runner.temp }}/comparison/objects.json
+            ${{ runner.temp }}/comparison/archive-build.json
+            ${{ runner.temp }}/comparison/bootstrap.json
+            ${{ runner.temp }}/comparison/subset52.json
+            ${{ runner.temp }}/comparison/fixed61.json
+            ${{ runner.temp }}/comparison/plus62.json

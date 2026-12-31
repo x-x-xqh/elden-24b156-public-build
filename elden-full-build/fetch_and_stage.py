@@ -273,13 +273,54 @@ OUT = TREE / 'build/adreno830-metal'
 OUT.mkdir(parents=True, exist_ok=True)
 lib = TREE / 'build/adreno830/libEldenAdreno830Metal.a'
 lib.parent.mkdir(parents=True, exist_ok=True)
-
+# This archive is a diagnostic intermediate, never the final GPU qualification.
+# Invalidate stale output before looking up the new build records.
+lib.unlink(missing_ok=True)
 objs = []
 cpp_files = [p for p in sorted(A830.glob('*.cpp')) if p.name != 'NativeAdrenoAccelerator.cpp']
 c_files = sorted((A830 / 'platform/sm8750').glob('*.c')) + sorted((A830 / 'board').glob('*.c'))
 pm4_dir = TREE / 'kits/AdrenoPM4'
 if pm4_dir.is_dir():
     c_files += [p for p in sorted(pm4_dir.glob('*.c')) if not p.name.startswith('test_')]
+
+# 24B156 diagnostic archive. The accelerator still belongs in its separate late build.
+# Do not mistake an include path for linked SMMU code. Use the board's helper
+# on a local build copy, leaving the pinned kit and its headers unmodified.
+import hashlib, runpy
+smmu = TREE / 'kits/ArmSmmu4K'
+expected_smmu = {
+    'ArmSmmu4K.c': '0adb19b483e56e723014ed6cfe2c29f9d9735ae2770f62cf0057b22937dbd157',
+    'ArmSmmu4KAudit.c': '594739cebc43926b1cb0a0e965867bcf1edfb90fab9c51465b65fa47be3755c1',
+    'ArmSmmu4KContext.c': 'fb993f53ef899b9969a71311b61b5dbe9446c515d7a6e6ad7d4840796eb1b6a3',
+    'ArmSmmu4KLive.c': 'de3d7a55c92f825dfa7fe512f84fc146facabcee26af5eb4fdd85898ea1daafa',
+    'ArmSmmu4KMmio.c': '439e6b50a3431c607611aa3b9af1f4f548e53b2fa1c452645a458c0606f7df38',
+    'ArmSmmu4KProgram.c': '93df000cefafd06cc46a24f0079a08dda312a74c7f35f901f255efc74e6919ee',
+    'ArmSmmu4KStreams.c': '359610de6974c1885b4b7bbf72e6b321a013e1cc44200e1a8f566d09722c009a',
+    'ArmSmmu4KTableMemory.c': 'b39d3d4fc292b921672c089e930986345637aa029b422821867c72e7203feb92',
+}
+smmu_sources = sorted(smmu.glob('ArmSmmu4K*.c'))
+if {f.name: hashlib.sha256(f.read_bytes()).hexdigest() for f in smmu_sources} != expected_smmu:
+    raise SystemExit('Expected all eight pinned ArmSmmu4K sources')
+if not (pm4_dir / (pm4_dir.name + '.c')).is_file():
+    raise SystemExit('Missing PM4 core source')
+pattern = A830 / 'board/EldenAdreno830MetalPattern.c'
+panel = A830 / 'board/EldenAdreno830MetalPanel.cpp'
+if not panel.is_file() or pattern not in c_files:
+    raise SystemExit('Missing Y700 panel/pattern source')
+cpp_files.append(panel)
+kit_out = OUT / 'kit-source'
+(kit_out / 'ArmSmmu4KLive.c').unlink(missing_ok=True)
+stage_live = runpy.run_path(str(A830 / 'scripts/smmu_kit.py'))['stage_live_source']
+live = stage_live(smmu / 'ArmSmmu4KLive.c', kit_out)
+if hashlib.sha256(live.read_bytes()).hexdigest() != '4b5d8b3d275c417bcdc87a76772b2f73b547d65210f3d91dcd76a9ad548d5aed':
+    raise SystemExit('ArmSmmu4KLive build copy differs from the board patch')
+bsd_sources = [live if f.name == 'ArmSmmu4KLive.c' else f for f in smmu_sources]
+c_files.extend(bsd_sources)
+bsd_sources.append(pattern)
+bsd_record = TREE / 'build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837/bsd/DEVELOPMENT/bsd_init.o.json'
+r_bsd = json.loads(bsd_record.read_text().strip().rstrip(','))
+if Path(r_bsd['file']).name != 'bsd_init.c' or r_bsd['file'] not in r_bsd['arguments']:
+    raise SystemExit('Expected a complete BSD XNU compilation record')
 
 print(f"Building {len(cpp_files)} C++ and {len(c_files)} C Adreno830 objects from pure source", flush=True)
 
@@ -302,12 +343,18 @@ _spec.loader.exec_module(_ssd)
 
 def compile_one(src, rec, extra):
     dst = OUT / (src.stem + '.o')
-    objs.append(dst)
+    if dst in objs:
+        raise SystemExit(f'Duplicate A830 object: {dst.name}')
+    dst.unlink(missing_ok=True)
     cmd = _ssd.compile_command(rec, src, dst, incs, ['-Oz', '-Wno-error', '-mgeneral-regs-only'] + extra)
     p = subprocess.run(cmd, cwd=rec['directory'], capture_output=True, text=True)
     (OUT / (src.stem + '.log')).write_text(p.stdout + '\n' + p.stderr)
     if p.returncode != 0:
         raise SystemExit(f"Adreno compile failed for {src.name}:\n" + (p.stdout + '\n' + p.stderr)[-4000:])
+
+    if not dst.is_file() or dst.stat().st_size == 0:
+        raise SystemExit(f'A830 compiler produced no object for {src.name}')
+    objs.append(dst)
 
 failed_files = []
 for f in cpp_files:
@@ -317,15 +364,26 @@ for f in cpp_files:
         failed_files.append((f.name, str(e)[-800:]))
 for f in c_files:
     try:
-        compile_one(f, r_c, ['-std=gnu11'])
+        compile_one(f, r_bsd if f in bsd_sources else r_c, ['-std=gnu11'])
     except SystemExit as e:
         failed_files.append((f.name, str(e)[-800:]))
 print(f"A830 compiled ok={len(objs)} failed={len(failed_files)}", flush=True)
 (OUT / 'failed-files.json').write_text(json.dumps(failed_files, indent=2))
-
-objs = [o for o in objs if o.is_file()]
-lib.unlink(missing_ok=True)
-subprocess.run(['xcrun', 'ar', 'rcs', str(lib), *[str(o) for o in objs]], check=True)
+if failed_files or not objs or len(objs) != len(cpp_files) + len(c_files):
+    raise SystemExit('Incomplete diagnostic A830 archive; inspect failed-files.json')
+partial = lib.with_suffix('.partial.a')
+partial.unlink(missing_ok=True)
+try:
+    subprocess.run(['xcrun', 'ar', 'rcs', str(partial), *map(str, objs)], check=True)
+    if not partial.is_file() or not partial.stat().st_size:
+        raise SystemExit('Missing diagnostic A830 archive')
+    listed = subprocess.check_output(['xcrun', 'ar', 't', str(partial)], text=True)
+    members = sorted(s for s in listed.splitlines() if s and not s.startswith('__.SYMDEF'))
+    if members != sorted(o.name for o in objs):
+        raise SystemExit('A830 archive member mismatch')
+    partial.replace(lib)
+finally:
+    partial.unlink(missing_ok=True)
 print(f"Built {lib} with {len(objs)} objects")
 '''
 for d in (sb_scripts, core / 'scripts'):
