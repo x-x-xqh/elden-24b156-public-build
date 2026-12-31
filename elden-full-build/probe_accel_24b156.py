@@ -135,6 +135,26 @@ def recipe(verified,record,src,obj,board,tree):
     return cmd
 
 
+def pin_sdk(cmd, sdk_path, cwd):
+    """Clang -MJ can omit the implicit sysroot. Never replace an explicit conflicting SDK."""
+    args = list(cmd)
+    roots = []
+    for i,flag in enumerate(args):
+        if flag in ('-isysroot','--sysroot'):
+            need(i+1<len(args) and not args[i+1].startswith('-'),'missing sysroot path')
+            roots.append(args[i+1])
+        elif flag.startswith('--sysroot='):
+            roots.append(flag[len('--sysroot='):])
+        elif flag.startswith('-isysroot'):
+            roots.append(flag[len('-isysroot'):].removeprefix('='))
+    need(len(roots)<=1,'multiple SDK selections in compile record')
+    if roots:
+        need(roots[0] and (cwd/roots[0]).resolve()==sdk_path.resolve(),'explicit SDK differs from active Xcode')
+        return args,'record'
+    args[1:1]=['-isysroot',str(sdk_path)]
+    return args,'pinned-from-xcrun'
+
+
 def xcrun(*args):
     return subprocess.check_output(['/usr/bin/xcrun',*args],text=True,timeout=20).strip()
 
@@ -173,22 +193,26 @@ def main():
         cmd=recipe(data,record,src,obj,board,tree)
         # Keep the original compiler path spelling (clang++ may be a symlink to clang).
         need(Path(cmd[0]).resolve()==compiler.resolve(),'compiler differs from active Xcode')
-        need(cmd.count('-isysroot')==1 and Path(cmd[cmd.index('-isysroot')+1]).resolve()==sdk_path,'SDK differs from active Xcode')
+        cmd,sdk_mode=pin_sdk(cmd,sdk_path,cwd)
+        print('SDK selection:',sdk_mode,'verified',sdk,file=sys.stderr,flush=True)
         if not opts.compile:
             print(json.dumps(dict(status='INPUTS_ONLY',sdk=sdk,compiled=False)))
             return 0
         run=subprocess.run(cmd,cwd=cwd,capture_output=True,text=True,timeout=180)
         log=run.stdout+'\n'+run.stderr
+        print('Accelerator compiler exit:',run.returncode,'warnings:',log.count('warning:'),file=sys.stderr,flush=True)
         if run.returncode or 'warning:' in log:
             print(log[-4000:],file=sys.stderr)
             raise ValueError('compile failed or emitted warnings')
         raw=obj.read_bytes()
         abi=json.loads(data['abi/ioaccelerator-base-abi-24B156.json'])
+        print('Raw accelerator:',len(raw),'bytes, sha256:',digest(raw),file=sys.stderr,flush=True)
+        print('Raw accelerator header:',[hex(x) for x in struct.unpack_from('<4I',raw)],file=sys.stderr,flush=True)
         result=audit(raw,abi['fileset_bindings'])
         if opts.save:
             with opts.save.open('xb') as out:
                 out.write(raw)
-    print(json.dumps(dict(status='OBJECT_CHECKS_ONLY',root121_checked=False,vtable_checked=False,linked=False,
+    print(json.dumps(dict(status='OBJECT_CHECKS_ONLY',sdk_selection=sdk_mode,root121_checked=False,vtable_checked=False,linked=False,
                           runtime_qualified=False,**result),indent=2))
     return 0
 

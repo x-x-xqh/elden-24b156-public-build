@@ -47,6 +47,10 @@ def main():
         result=subprocess.run(['bash',tree/'scripts/build-xnu-4k-baseline.sh'],cwd=tree,
                               stdout=stream,stderr=subprocess.STDOUT,timeout=900,env=env)
     print('Bootstrap exit:',result.returncode,'(not a final kernel qualification)')
+    if result.returncode:
+        lines=output.read_text(errors='replace').splitlines()
+        for line in [s for s in lines if 'error:' in s or 'Undefined symbols' in s or 'ld: ' in s][:5]:
+            print('Bootstrap scope:',line[:200])
     directory=tree/'build/xnu/ios-obj/DEVELOPMENT_ARM64_BCM2837'
     records=['iokit/DEVELOPMENT/IOPlatformExpert.cpo.json','bsd/DEVELOPMENT/bsd_init.o.json']
     paths=[directory/r for r in records]
