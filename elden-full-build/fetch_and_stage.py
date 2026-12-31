@@ -273,6 +273,16 @@ OUT = TREE / 'build/adreno830-metal'
 OUT.mkdir(parents=True, exist_ok=True)
 lib = TREE / 'build/adreno830/libEldenAdreno830Metal.a'
 lib.parent.mkdir(parents=True, exist_ok=True)
+# A source-only link probe: these four unresolved imports must remain visible.
+# No firmware, invented data, or replacement functions on the public runner.
+external = OUT/'declaration-only'
+external.mkdir(exist_ok=False)
+header = 'EldenAdreno830MetalFirmware.h'
+if (A830/header).exists():
+    raise SystemExit('Unexpected provisioned board in public-source comparison')
+with (external/header).open('x') as out:
+    for suffix in ('Gmu', 'Sqe', 'Aqe', 'Zap'):
+        print('extern const Adreno830Firmware eldenMetal' + suffix + ';', file=out)
 # This archive is a diagnostic intermediate, never the final GPU qualification.
 # Invalidate stale output before looking up the new build records.
 lib.unlink(missing_ok=True)
@@ -359,7 +369,8 @@ def compile_one(src, rec, extra):
 failed_files = []
 for f in cpp_files:
     try:
-        compile_one(f, r_cpp, [])
+        extra = ['-I', str(external)] if f.name == 'EldenAdreno830MetalBoard.cpp' else []
+        compile_one(f, r_cpp, extra)
     except SystemExit as e:
         failed_files.append((f.name, str(e)[-800:]))
 for f in c_files:

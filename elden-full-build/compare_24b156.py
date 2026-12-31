@@ -115,7 +115,10 @@ def compare(base,tree,env,output,accel):
         for sym in rows:
             if sym.startswith('_'):
                 defs.setdefault(sym,[]).append(obj.name)
-    write(output,'objects.json',dict(objects=data,providers=defs))
+    needs=subprocess.check_output(['xcrun','nm','-uj',out/'EldenAdreno830MetalBoard.o'],text=True).splitlines()
+    fw=['_eldenMetal'+s for s in ('Aqe','Gmu','Sqe','Zap')]
+    check(set(fw)<=set(needs) and not set(fw).intersection(defs),'expected four unresolved external firmware data symbols')
+    write(output,'objects.json',dict(objects=data,providers=defs,firmware_data_imports=fw))
     script=scripts/'probe-link-only.sh'
     with script.open('x') as f:
         f.write(prepare_script((scripts/'build-xnu-4k-baseline.sh').read_text()))
@@ -137,8 +140,36 @@ def compare(base,tree,env,output,accel):
         print('Link comparison:',label,rc,report['missing'],'complete:',report['complete_undefined_table'],'load traces:',len(report['load_traces']),flush=True)
         reports.append(report)
     check(all(r['complete_undefined_table'] for r in reports),'need three complete ld tables')
+    check(all(set(fw)<=set(r['references']) for r in reports),'ld did not report all firmware dependencies')
     check([header(o) for o in objects]==data,'object changed during relinks')
     for x,y in zip(reports,reports[1:]):
         missing=set(x['references'])-set(y['references'])
         print('DELTA',x['label'],y['label'],'removed:',sorted(missing),'added:',len(set(y['references'])-set(x['references'])),flush=True)
+    # Follow the board build's late initialization contract on a separate copy.
+    # No address bindings, firmware data or reference files are introduced.
+    late=full.parent/'NativeAdrenoAccelerator.late.o'
+    initializer='__GLOBAL__sub_I_NativeAdrenoAccelerator.cpp'
+    prefix=subprocess.check_output(['brew','--prefix','llvm@20'],text=True).strip()
+    tool=Path(prefix)/'bin/llvm-objcopy'
+    check(tool.is_file() and not late.exists(),'expected llvm@20 and clean late output')
+    subprocess.run([tool,'--remove-section=__DATA,__mod_init_func',
+                    '--globalize-symbol='+initializer,accel,late],check=True)
+    check(header(accel)==data[-1],'original object changed')
+    exported=subprocess.check_output(['xcrun','nm','-gUj',late],text=True).splitlines()
+    check(initializer in exported,'initializer still local')
+    lib=full.parent/'late62.a'
+    group=objects[:-1]+[late]
+    check(not lib.exists(),'late archive already present')
+    subprocess.run(['xcrun','ar','rcs',lib,*group],check=True)
+    check(members(lib)==[o.name for o in group],'late member order')
+    rc,log=run(['bash',script,'build'],tree,dict(env,PROBE_LIB=str(lib)),330)
+    report=parse(log,rc)
+    report.update(label='late62',archive_sha256=digest(lib),members=members(lib),
+                  late_object=header(late),initializer_external=True)
+    if not report['complete_undefined_table']:
+        report['tail']=log[-1500:]
+    write(output,'late62.json',report)
+    print('Late comparison:',rc,report['missing'],'complete:',report['complete_undefined_table'],flush=True)
+    check(report['complete_undefined_table'] and set(fw)<=set(report['references']),'incomplete late ld report')
+    print('Initializer requirement before/after:',initializer in reports[-1]['references'],initializer in report['references'],flush=True)
     print('SCOPE: bootstrap link comparison only; unresolved kernel, not bootable',flush=True)
