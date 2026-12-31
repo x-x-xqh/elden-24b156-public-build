@@ -33,7 +33,7 @@ jobs:
           test "$(xcrun --sdk iphoneos --show-sdk-version)" = 27.2
           xcrun --sdk iphoneos --show-sdk-path
           xcrun --sdk iphoneos --find clang++
-          xcrun --sdk iphoneos --find ld-classic
+          xcrun --sdk iphoneos --find ld-classic || echo "NOTE: ld-classic is unavailable; this is an object-only check, not a kernel link."
           printf '%s\n' 'extern "C" unsigned test_size(void) {return sizeof(void *);}' > "$RUNNER_TEMP/abi.cpp"
           xcrun --sdk iphoneos clang++ -target arm64e-apple-ios27.2 -mkernel -c "$RUNNER_TEMP/abi.cpp" -o "$RUNNER_TEMP/abi.o"
           python3 - <<'PY'
