@@ -1,93 +1,68 @@
-name: Elden TB322FC - Single-job full kernel + prelink + payload + ram.img build
+name: Elden 24B156 - independent accelerator object checks
 'on':
   workflow_dispatch:
-    inputs:
-      link_a830:
-        description: Link pure-source Adreno830 archive (1=yes, 0=no)
-        type: string
-        default: '1'
 permissions:
   contents: read
 concurrency:
-  group: elden-single-${{ github.run_id }}
+  group: elden-a830-24b156-object-check
   cancel-in-progress: false
 jobs:
-  build:
-    strategy:
-      fail-fast: false
-      max-parallel: 2
-      matrix:
-        runner: [macos-26, xcode-27]
-    runs-on: ${{ matrix.runner }}
-    continue-on-error: true
-    timeout-minutes: 120
+  object:
+    runs-on: xcode-27
+    timeout-minutes: 25
     env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
       HOMEBREW_NO_AUTO_UPDATE: '1'
       HOMEBREW_NO_INSTALL_CLEANUP: '1'
       GIT_TERMINAL_PROMPT: '0'
       PYTHONUTF8: '1'
-      UNIXNU_IPSW_JOBS: '32'
-      LINK_A830: ${{ inputs.link_a830 }}
-      ELDEN_FD_URL: https://github.com/x-x-xqh/elden-24b156-public-build/releases/download/build-inputs/SILICIUM_UEFI.fd
     defaults:
       run:
         shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          sparse-checkout: |
-            elden-full-build
-          sparse-checkout-cone-mode: false
           persist-credentials: false
-      - name: Install host tools
+          sparse-checkout: elden-full-build
+      - name: Require Xcode 27.2 and build an ABI control
         run: |
           set -euo pipefail
-          ls -d /Applications/Xcode*.app || true
-          XCODE_APP=$(ls -d /Applications/Xcode*.app | sort -V | tail -1)
-          echo "Using $XCODE_APP"
-          echo "DEVELOPER_DIR=$XCODE_APP/Contents/Developer" >> "$GITHUB_ENV"
-          brew list --formula llvm@20 >/dev/null 2>&1 || brew install llvm@20
-          for pkg in lld@20 mtools dtc unifdef openssl@3 cmake ninja python@3.13; do
+          test -d "$DEVELOPER_DIR"
+          xcodebuild -version
+          test "$(xcodebuild -version | head -1)" = 'Xcode 27.2'
+          test "$(xcrun --sdk iphoneos --show-sdk-version)" = 27.2
+          xcrun --sdk iphoneos --show-sdk-path
+          xcrun --sdk iphoneos --find clang++
+          xcrun --sdk iphoneos --find ld-classic
+          printf '%s\n' 'extern "C" unsigned test_size(void) {return sizeof(void *);}' > "$RUNNER_TEMP/abi.cpp"
+          xcrun --sdk iphoneos clang++ -target arm64e-apple-ios27.2 -mkernel -c "$RUNNER_TEMP/abi.cpp" -o "$RUNNER_TEMP/abi.o"
+          python3 - <<'PY'
+          import os, struct
+          from pathlib import Path
+          d = (Path(os.environ['RUNNER_TEMP'])/'abi.o').read_bytes()
+          h = struct.unpack_from('<5I', d)
+          pos=32; vs=[]
+          for _ in range(h[4]):
+              c, n = struct.unpack_from('<II',d,pos)
+              if c == 50: vs.append(struct.unpack_from('<3I',d,pos+8))
+              pos += n
+          print('CONTROL header', list(map(hex,h[:4])), 'platform/min/sdk', [list(map(hex,v)) for v in vs])
+          if h[:4] != (0xfeedfacf,0x100000c,0xc0000002,1) or len(vs)!=1 or vs[0][:2]!=(2,0x1b0200):
+              raise SystemExit('unexpected kernel object ABI')
+          PY
+      - name: Prepare build utilities
+        run: |
+          set -euo pipefail
+          for pkg in llvm@20 lld@20 mtools dtc unifdef openssl@3 cmake ninja python@3.13; do
             brew list --formula "$pkg" >/dev/null 2>&1 || brew install "$pkg"
           done
-          brew list blacktop/tap/ipsw >/dev/null 2>&1 || brew install --formula blacktop/tap/ipsw
-          ln -sfn "$(brew --prefix llvm@20)" /opt/homebrew/opt/llvm
-          echo "PATH=$(brew --prefix llvm@20)/bin:$(brew --prefix lld@20)/bin:/opt/homebrew/bin:/usr/local/bin:$PATH" >> "$GITHUB_ENV"
-      - name: Fetch and stage
-        run: python3 "$GITHUB_WORKSPACE/elden-full-build/fetch_and_stage.py"
-      - name: Stage public vendor firmware
+          echo "PATH=$(brew --prefix llvm@20)/bin:$(brew --prefix lld@20)/bin:$(brew --prefix python@3.13)/libexec/bin:/opt/homebrew/bin:/usr/local/bin:$PATH" >> "$GITHUB_ENV"
+      - name: Stage pinned public sources
+        run: python3 -u elden-full-build/fetch_and_stage.py
+      - name: Assemble XNU tree and generate compile records
+        run: python3 -u elden-full-build/prepare_object.py
+      - name: Run the pinned accelerator translation unit check
         run: |
           set -euo pipefail
-          cd "$RUNNER_TEMP"
-          mkdir -p vendor-fw
-          FW_BASE="https://raw.githubusercontent.com/armbian/firmware/HEAD"
-          curl -fsSL "$FW_BASE/qcom/gen80000_gmu.bin" -o vendor-fw/gen80000_gmu.bin
-          curl -fsSL "$FW_BASE/qcom/gen80000_sqe.fw" -o vendor-fw/gen80000_sqe.fw
-          curl -fsSL "$FW_BASE/qcom/gen80000_aqe.fw" -o vendor-fw/gen80000_aqe.fw
-          curl -fsSL "$FW_BASE/qcom/sm8750/LENOVO/elden/gen80000_zap.mbn" -o vendor-fw/gen80000_zap.mbn
-          curl -fsSL "https://raw.githubusercontent.com/polygraphene/android_device_lenovo_TB322FC/c9c6a9f1287e5b416c3480c5fe06b23dc54c9ab8/recovery/root/vendor/firmware/novatek_ts_csot_3k_fw.bin" -o vendor-fw/novatek_ts_csot_3k_fw.bin
-          python3 board/tools/gen-firmware-headers.py --fw-dir "$RUNNER_TEMP/vendor-fw" --manifest board/manifests/firmware-hashes.json --out stage-board/drivers/adreno830/EldenAdreno830MetalFirmware.h
-      - name: Cache IPSW images and XNU objects
-        uses: actions/cache@v4
-        with:
-          path: |
-            /tmp/ipsw-cache
-          key: elden-ipsw-24b156-cache-v1
-      - name: Build kernel, prelink, payload and ram.img
-        run: python3 "$GITHUB_WORKSPACE/elden-full-build/build_full.py" kernel
-      - name: Upload build logs
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: full-kernel-logs-${{ matrix.runner }}
-          path: ${{ runner.temp }}/full-logs/
-          if-no-files-found: ignore
-          retention-days: 5
-      - name: Upload build artifacts (kernel.macho, kernel.json, payload.img, ram.img)
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: full-kernel-artifacts-${{ matrix.runner }}
-          path: ${{ runner.temp }}/full-artifacts/
-          if-no-files-found: ignore
-          retention-days: 7
+          tree=$(cat "$RUNNER_TEMP/probe-tree.txt")
+          python3 -I -B -u elden-full-build/probe_accel_24b156.py --tree "$tree" --board "$RUNNER_TEMP/board/drivers/adreno830" --metal "$RUNNER_TEMP/adreno-metal-src" --compile
