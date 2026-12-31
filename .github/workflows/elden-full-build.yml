@@ -59,9 +59,9 @@ jobs:
           echo "PATH=$(brew --prefix llvm@20)/bin:$(brew --prefix lld@20)/bin:$(brew --prefix python@3.13)/libexec/bin:/opt/homebrew/bin:/usr/local/bin:$PATH" >> "$GITHUB_ENV"
       - name: Stage pinned public sources
         run: python3 -u elden-full-build/fetch_and_stage.py
-      - name: Collect XNU link tables and compare 52, 61 and 62 members
+      - name: Measure board archive additions and isolated XNU diagnostics
         run: python3 -B -u elden-full-build/prepare_object.py
-      - name: Keep public-source accelerator and comparison for one day
+      - name: Keep only build tables, public accelerator and licenses for one day
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
@@ -80,3 +80,4 @@ jobs:
             ${{ runner.temp }}/comparison/fixed61.json
             ${{ runner.temp }}/comparison/plus62.json
             ${{ runner.temp }}/comparison/late62.json
+            ${{ runner.temp }}/comparison/groups.json

@@ -206,6 +206,14 @@ scripts_to_fix = [
 ]
 for p in scripts_to_fix:
     txt = p.read_text(encoding='utf-8')
+    if p.name in ('build-elden-wifi-24b156.py', 'build-elden-iris-24b156.py'):
+        # Exact subdirectories: replacing a quote-terminated package name does not rewrite nested includes.
+        for source, dest in [
+            ('package/EldenBattery24B156/pmic', 'drivers/battery/EldenBattery24B156/pmic'),
+            ('package/EldenWifi24B156/hw/smmu/upstream', 'drivers/wifi/EldenWifi24B156/hw/smmu/upstream'),
+        ]:
+            txt = txt.replace(repr(source), repr(dest))
+        txt = txt.replace("['brew', '--prefix', 'llvm']", "['brew', '--prefix', 'llvm@20']")
     txt = txt.replace("backlight_dir = DEVICE.resolve().parents[1] / 'backlight'",
                       "backlight_dir = DEVICE.resolve() / 'drivers/backlight-lcd/backlight'")
     txt = txt.replace("DEVICE / 'package/EldenWifi24B156'", "DEVICE / 'drivers/wifi/EldenWifi24B156'")
@@ -455,6 +463,8 @@ real_archives = [
     'component:AppleKeyStoreState',
     'build-legacy-display-24b156.py',
     'build-elden-battery-24b156.py',
+    'build-elden-wifi-24b156.py',
+    'build-elden-iris-24b156.py',
     'build-elden-adreno830-pure.py',
     'build-diagnostic-weak-defaults.py',
 ]

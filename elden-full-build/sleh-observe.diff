@@ -1,0 +1,26 @@
+--- a/osfmk/arm64/sleh.c
++++ b/osfmk/arm64/sleh.c
+@@ -3345,6 +3345,23 @@
+ 	vm_offset_t kstackptr = (vm_offset_t)thread->machine.kstackptr;
+ 	kernel_stack_bottom = round_page(kstackptr) - KERNEL_STACK_SIZE;
+ 
++#if defined(__arm64__) && !defined(__ARM_16K_PG__)
++	/* Diagnostic only: keep the existing fatal trap and its complete register dump.
++	 * Trust the runtime interval only if its end agrees with the saved stack top.
++	 * Never walk or read the suspect stack. */
++	const vm_offset_t kbase = thread->kernel_stack;
++	const vm_offset_t kbytes = kernel_stack_size;
++	const vm_offset_t ktop = round_page(kstackptr);
++	if (kbase && ktop > kbase && ktop - kbase == kbytes && kbytes >= PAGE_SIZE &&
++	    (esr & 0xfc00047fULL) == 0x94000047ULL && sp < kbase && far < kbase &&
++	    kbase - sp <= PAGE_SIZE && kbase - far <= PAGE_SIZE) {
++		const char *note = kbytes == KERNEL_STACK_SIZE ?
++		    "KSTK-G1: SP and write below thread stack; sizes equal" :
++		    "KSTK-G2: SP and write below thread stack; sizes differ";
++		panic_with_thread_kernel_state(note, &context->ss);
++	}
++#endif
++
+ 	if ((sp < kernel_stack_bottom) && (sp >= (kernel_stack_bottom - PAGE_SIZE))) {
+ 		panic_with_thread_kernel_state("Invalid kernel stack pointer (probable overflow).", &context->ss);
+ 	}

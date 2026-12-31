@@ -173,3 +173,5 @@ def compare(base,tree,env,output,accel):
     check(report['complete_undefined_table'] and set(fw)<=set(report['references']),'incomplete late ld report')
     print('Initializer requirement before/after:',initializer in reports[-1]['references'],initializer in report['references'],flush=True)
     print('SCOPE: bootstrap link comparison only; unresolved kernel, not bootable',flush=True)
+    from survey_24b156 import measure
+    measure(tree,env,output,lib,report,script)
